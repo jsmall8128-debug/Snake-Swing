@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"/>
+  <title>Snake Swing — Simple</title>
+  <style>
+    html,body{height:100%;margin:0;background:#87CEEB;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+    #canvas{width:100%;height:100%;display:block;background:linear-gradient(#87CEEB 0%,#bfe9ff 60%,#d9f7ff 100%);touch-action:manipulation}
+    .hint{position:fixed;left:12px;top:12px;background:rgba(0,0,0,.25);color:#fff;padding:8px 10px;border-radius:10px;font-weight:700}
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div class="hint" id="hint">Tap/Space = Grapple · R = Restart</div>
+  <script>
+  (()=>{
+    // ===== Minimal, self-contained Snake Swing =====
+    const canvas=document.getElementById('canvas');
+    const ctx=canvas.getContext('2d');
+
+    // --- Size / DPI ---
+    let W=0,H=0,DPR=Math.min(2,window.devicePixelRatio||1);
+    let groundY=0; // ensure declared before use
+    function resize(){
+      const r=canvas.getBoundingClientRect();
+      W=Math.floor(r.width); H=Math.floor(r.height);
+      canvas.width=Math.floor(W*DPR); canvas.height=Math.floor(H*DPR);
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+      groundY=Math.floor(H*0.86);
+    }
+    new ResizeObserver(resize).observe(canvas); resize();
+
+    // --- Game state ---
+    const State={MENU:0,PLAY:1,OVER:2};
+    let state=State.MENU;
+
+    // World
+    let cameraX=0; const baseScroll=100; // slower scroll speed
+    const gravity=2200; // slightly less gravity for slower drop
+    const airDrag=0.001; const maxRange=520;
+
+    // Entities
+    const trees=[]; // {x,y}
+    const hazards=[]; // not used in simple build (kept for future)
+
+    // Snake
+    const snake={x:120,y:H*0.35,vx:90,vy:0,r:14,attached:false,ax:0,ay:0,ropeLen:100,trail:[],trailMax:20}; // shorter initial rope length
+
+    let score=0; let best=+(localStorage.getItem('ss_best')||0);
+
+    function rand(a,b){return a+Math.random()*(b-a)}
+
+    function seedTrees(){
+      trees.length=0; let x=280;
+      for(let i=0;i<8;i++){ x+=rand(260,380); trees.push({x,y:rand(H*0.18,H*0.45)}); }
+    }
+
+    function reset(){
+      state=State.PLAY;
+      score=0; cameraX=0;
+      Object.assign(snake,{x:120,y:H*0.35,vx:90,vy:0,attached:false,ropeLen:100,trail:[]});
+      seedTrees();
+      tryAttach(true); // small assist at start
+    }
+
+    // --- Input ---
+    function press(){ if(state===State.PLAY) toggleGrapple(); else if(state===State.OVER) reset(); }
+    window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();press()} if(e.code==='KeyR'){e.preventDefault();reset()}});
+    canvas.addEventListener('pointerdown',e=>{e.preventDefault();press()});
+
+    // --- Grapple ---
+    function tryAttach(auto=false){
+      let best=null,bx=Infinity;
+      for (const t of trees){
+        if(t.x<=snake.x+(auto?80:24)) continue; // only forward
+        const d=Math.hypot(t.x-snake.x,t.y-snake.y);
+        if(d<maxRange && t.x<bx){ best=t; bx=t.x; }
+      }
+      if(best){
+        snake.attached=true; snake.ax=best.x; snake.ay=best.y;
+        const dx=snake.x-best.x, dy=snake.y-best.y; 
+        // shorter rope length enforced at start
+        snake.ropeLen=Math.max(60,Math.min(160,Math.hypot(dx,dy)));
+      }
+    }
+    function toggleGrapple(){ snake.attached ? snake.attached=false : tryAttach(false); }
+
+    // --- Loop ---
+    let last=performance.now(), acc=0, dt=1/60;
+    function step(now){
+      const el=Math.min(0.05,(now-last)/1000); last=now; acc+=el;
+      while(acc>=dt){ update(dt); acc-=dt; }
+      draw(); requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+
+    // --- Update ---
+    function update(dt){ if(state!==State.PLAY) return;
+      // spawn forward trees
+      const need=cameraX+W*1.8;
+      while(trees.length===0 || trees[trees.length-1].x<need){
+        const lx=trees.length?trees[trees.length-1].x:280;
+        const nx=lx+rand(260,380), ny=rand(H*0.18,H*0.45);
+        trees.push({x:nx,y:ny});
+      }
+      while(trees.length && trees[0].x<cameraX-300) trees.shift();
+
+      // physics
+      snake.vy+=gravity*dt; snake.vx*=1-airDrag; snake.vy*=1-airDrag;
+      snake.x+=snake.vx*dt; snake.y+=snake.vy*dt;
+
+      if(snake.attached){
+        const dx=snake.x-snake.ax, dy=snake.y-snake.ay; let dist=Math.hypot(dx,dy)||1e-4;
+        const ux=dx/dist, uy=dy/dist; const corr=dist-snake.ropeLen;
+        if(Math.abs(corr)>0.01){ snake.x=snake.ax+ux*snake.ropeLen; snake.y=snake.ay+uy*snake.ropeLen; }
+        const vdot=snake.vx*ux+snake.vy*uy; snake.vx-=vdot*ux; snake.vy-=vdot*uy;
+      }
+
+      // camera and scoring
+      const target=Math.max(0,snake.x-W*0.35); cameraX+= (target-cameraX)*0.08; cameraX+=baseScroll*dt;
+      for (let i=0;i<trees.length;i++){ const t=trees[i]; if(!t._p && snake.x>t.x){ t._p=1; score++; if(score>best){ best=score; localStorage.setItem('ss_best',best); }}}
+
+      // death
+      if(snake.y+snake.r>=groundY || snake.x<cameraX-120){ state=State.OVER; }
+
+      // trail
+      snake.trail.push({x:snake.x,y:snake.y}); if(snake.trail.length>snake.trailMax) snake.trail.shift();
+    }
+
+    // --- Draw ---
+    function draw(){
+      ctx.clearRect(0,0,W,H);
+      // ground
+      ctx.fillStyle='#8b5a2b'; ctx.fillRect(0,groundY,W,H-groundY);
+      ctx.fillStyle='#3cb371'; ctx.fillRect(0,groundY-10,W,12);
+
+      // trees
+      for(const t of trees) drawTree(t.x-cameraX,t.y);
+
+      // rope
+      if(snake.attached){ ctx.strokeStyle='#2f4858'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(snake.x-cameraX,snake.y); ctx.lineTo(snake.ax-cameraX,snake.ay); ctx.stroke(); }
+
+      // snake
+      drawSnake();
+
+      // HUD
+      ctx.fillStyle='rgba(0,0,0,.25)'; ctx.fillRect(12,12,190,64);
+      ctx.fillStyle='#fff'; ctx.font='700 22px system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif'; ctx.fillText('Score '+score,20,40);
+      ctx.font='600 13px system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif'; ctx.fillText('Best  '+best,20,58);
+      if(state!==State.PLAY){ ctx.fillText('Tap/Space to play',20,76); }
+    }
+
+    function drawTree(x,y){ const base=groundY-8; ctx.fillStyle='#6b3e16'; ctx.fillRect(x-6,y,12,base-y); ctx.beginPath(); ctx.arc(x,y,18,0,Math.PI*2); ctx.fillStyle='#2e8b57'; ctx.fill(); }
+    function drawSnake(){
+      if(snake.trail.length>1){ ctx.strokeStyle='#184'; ctx.lineWidth=6; ctx.lineCap='round'; ctx.beginPath(); for(let i=0;i<snake.trail.length;i++){ const p=snake.trail[i]; const x=p.x-cameraX, y=p.y; if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);} ctx.stroke(); }
+      const x=snake.x-cameraX,y=snake.y; ctx.fillStyle='#2ecc71'; ctx.beginPath(); ctx.arc(x,y,snake.r,0,Math.PI*2); ctx.fill(); ctx.fillStyle='#113'; ctx.beginPath(); ctx.arc(x+6,y-5,3,0,Math.PI*2); ctx.fill();
+    }
+
+    // --- Start ---
+    reset();
+
+    // --- Minimal sanity tests ---
+    ;(function tests(){
+      console.assert(typeof groundY==='number' && groundY>0,'groundY initialized');
+      console.assert(Array.isArray(trees) && trees.length>0,'trees seeded');
+    })();
+  })();
+  </script>
+</body>
+</html>
